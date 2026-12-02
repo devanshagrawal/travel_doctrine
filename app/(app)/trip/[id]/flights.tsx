@@ -1,9 +1,10 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, Modal, Image } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable, Modal, Image, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { pickFile } from '../../../../src/lib/filePicker';
 import dayjs from 'dayjs';
+import { useFileUpload } from '../../../../src/hooks/useFileUpload';
 import { useTrip } from '../../../../src/hooks/useTrips';
 import { useFlights, useBudgetCategories, useSaveFlight, useDeleteFlight, useAttachBoardingPass } from '../../../../src/hooks/useTripData';
 import { Button, Field, EmptyState, Pill } from '../../../../src/components/ui';
@@ -43,8 +44,8 @@ export default function Flights() {
   const [date, setDate] = React.useState('');
   const [time, setTime] = React.useState('');
   const [arrTime, setArrTime] = React.useState('');
-  const [proofUri, setProofUri] = React.useState<string | undefined>(undefined);
-  const [boardingUri, setBoardingUri] = React.useState<string | undefined>(undefined);
+  const proofUpload = useFileUpload();
+  const boardingUpload = useFileUpload();
   const [platform, setPlatform] = React.useState('');
 
   if (!trip) return null;
@@ -52,7 +53,7 @@ export default function Flights() {
 
   const close = () => {
     setAdding(false); setEditingId(null);
-    setAirline(''); setFrom(''); setTo(''); setPrice(''); setDate(''); setTime(''); setArrTime(''); setProofUri(undefined); setBoardingUri(undefined); setPlatform('');
+    setAirline(''); setFrom(''); setTo(''); setPrice(''); setDate(''); setTime(''); setArrTime(''); proofUpload.clear(); boardingUpload.clear(); setPlatform('');
   };
 
   const openAdd = () => {
@@ -71,18 +72,13 @@ export default function Flights() {
     const t = dayjs.utc(f.departAt).format('HH:mm');
     setTime(t === '00:00' ? '' : t);
     setArrTime(f.arriveAt ? dayjs.utc(f.arriveAt).format('HH:mm') : '');
-    setProofUri(f.bookingProofUri);
-    setBoardingUri(f.boardingPassUri);
+    proofUpload.set(f.bookingProofUri);
+    boardingUpload.set(f.boardingPassUri);
     setPlatform(f.platform || '');
     setAdding(true);
   };
 
-  const pick = async (setter: (u: string) => void) => {
-    const res = await pickFile();
-    if (res) setter(res.uri);
-  };
-
-  const canSave = airline.trim() && from.trim() && to.trim() && date.trim();
+  const canSave = airline.trim() && from.trim() && to.trim() && date.trim() && !proofUpload.uploading && !boardingUpload.uploading;
 
   const save = async () => {
     if (!canSave || saveFlight.isPending) return;
@@ -100,8 +96,8 @@ export default function Flights() {
         currency: trip.baseCurrency,
         platform: platform.trim() || undefined,
         categoryId: findCategoryId(categories, trip.id, ['flight', 'air']),
-        proofUri,
-        boardingUri,
+        proofUri: proofUpload.uri,
+        boardingUri: boardingUpload.uri,
       });
       close();
     } catch (e: any) {
@@ -120,7 +116,7 @@ export default function Flights() {
     );
   };
 
-  const uploadPass = async (f: Flight) => {
+  const handleAttachPass = async (f: Flight) => {
     const res = await pickFile();
     if (res) attachPass.mutate({ flight: f, uri: res.uri });
   };
@@ -192,9 +188,13 @@ export default function Flights() {
                     <Text style={styles.footValue}>{f.platform}</Text>
                   </View>
                 )}
-                <Pressable style={styles.passBtn} onPress={() => uploadPass(f)}>
-                  <Ionicons name={f.boardingPassUri ? 'checkmark-circle' : 'qr-code-outline'} size={16} color={f.boardingPassUri ? colors.success : colors.primary} />
-                  <Text style={[styles.passText, f.boardingPassUri && { color: colors.success }]}>{f.boardingPassUri ? 'Boarding pass added' : 'Add boarding pass'}</Text>
+                <Pressable style={styles.passBtn} onPress={() => handleAttachPass(f)} disabled={attachPass.isPending}>
+                  {attachPass.isPending && (attachPass.variables as any)?.flight?.id === f.id ? (
+                    <><ActivityIndicator size={14} color={colors.primary} /><Text style={styles.passText}>Uploading…</Text></>
+                  ) : (
+                    <><Ionicons name={f.boardingPassUri ? 'checkmark-circle' : 'qr-code-outline'} size={16} color={f.boardingPassUri ? colors.success : colors.primary} />
+                    <Text style={[styles.passText, f.boardingPassUri && { color: colors.success }]}>{f.boardingPassUri ? 'Boarding pass added' : 'Add boarding pass'}</Text></>
+                  )}
                 </Pressable>
               </View>
 
@@ -256,11 +256,11 @@ export default function Flights() {
             <Field label="Booked via (optional)" icon="globe-outline" placeholder="e.g. MakeMyTrip, direct" value={platform} onChangeText={setPlatform} autoCapitalize="none" />
 
             <View style={{ flexDirection: 'row', gap: spacing.md }}>
-              <UploadTile label="Booking proof" uri={proofUri} onPress={() => pick(setProofUri)} />
-              <UploadTile label="Boarding pass" hint="optional" uri={boardingUri} onPress={() => pick(setBoardingUri)} />
+              <UploadTile label="Booking proof" uri={proofUpload.uri} uploading={proofUpload.uploading} onPress={proofUpload.pick} />
+              <UploadTile label="Boarding pass" hint="optional" uri={boardingUpload.uri} uploading={boardingUpload.uploading} onPress={boardingUpload.pick} />
             </View>
 
-            <Button label={saveFlight.isPending ? 'Saving…' : editingId ? 'Save changes' : 'Save flight'} onPress={save} disabled={!canSave || saveFlight.isPending} full style={{ marginTop: spacing.md }} />
+            <Button label={saveFlight.isPending ? 'Saving…' : (proofUpload.uploading || boardingUpload.uploading) ? 'Uploading…' : editingId ? 'Save changes' : 'Save flight'} onPress={save} disabled={!canSave || saveFlight.isPending} full style={{ marginTop: spacing.md }} />
             {editingId && (
               <Button label="Delete flight" icon="trash-outline" variant="danger" onPress={askDelete} full style={{ marginTop: spacing.sm, marginBottom: spacing.xl }} />
             )}
@@ -274,22 +274,30 @@ export default function Flights() {
   );
 }
 
-function UploadTile({ label, hint, uri, onPress }: { label: string; hint?: string; uri?: string; onPress: () => void }) {
+function UploadTile({ label, hint, uri, uploading, onPress }: { label: string; hint?: string; uri?: string; uploading?: boolean; onPress: () => void }) {
   const { colors } = useTheme();
   const styles = makeStyles(colors);
   return (
     <View style={{ flex: 1, marginBottom: spacing.md }}>
       <Text style={styles.uploadLabel}>{label}{hint ? ` · ${hint}` : ''}</Text>
-      <Pressable style={styles.uploadBox} onPress={onPress}>
+      <Pressable style={styles.uploadBox} onPress={onPress} disabled={uploading}>
         {uri ? (
-          isPdf(uri) ? (
-            <View style={{ alignItems: 'center' }}>
-              <Ionicons name="document-text" size={28} color="#EF4444" />
-              <Text style={styles.uploadText}>PDF attached</Text>
-            </View>
-          ) : (
-            <Image source={{ uri }} style={styles.uploadPreview} />
-          )
+          <>
+            {isPdf(uri) ? (
+              <View style={{ alignItems: 'center' }}>
+                <Ionicons name="document-text" size={28} color="#EF4444" />
+                <Text style={styles.uploadText}>PDF attached</Text>
+              </View>
+            ) : (
+              <Image source={{ uri }} style={styles.uploadPreview} />
+            )}
+            {uploading && (
+              <View style={styles.uploadOverlay}>
+                <ActivityIndicator color="#fff" size="small" />
+                <Text style={styles.uploadingText}>Uploading…</Text>
+              </View>
+            )}
+          </>
         ) : (
           <>
             <Ionicons name="cloud-upload-outline" size={22} color={colors.primary} />
@@ -339,4 +347,6 @@ const makeStyles = (colors: Palette) => StyleSheet.create({
   uploadBox: { height: 96, borderRadius: radius.md, borderWidth: 1.5, borderColor: colors.border, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, overflow: 'hidden' },
   uploadPreview: { width: '100%', height: '100%' },
   uploadText: { fontSize: font.size.xs, color: colors.textMuted, marginTop: 4 },
+  uploadOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' } as any,
+  uploadingText: { fontSize: font.size.xs, color: '#fff', marginTop: 4, fontWeight: font.weight.semibold },
 });

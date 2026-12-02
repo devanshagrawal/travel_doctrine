@@ -1,8 +1,9 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, Modal, Image } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable, Modal, Image, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { pickFile } from '../../../../src/lib/filePicker';
+import { useFileUpload } from '../../../../src/hooks/useFileUpload';
 import { useTrip } from '../../../../src/hooks/useTrips';
 import { useActivities, useBudgetCategories, useSaveActivity, useDeleteActivity, useAttachTicket } from '../../../../src/hooks/useTripData';
 import { Button, Field, EmptyState, Pill } from '../../../../src/components/ui';
@@ -48,14 +49,14 @@ export default function Activities() {
   const [lng, setLng] = React.useState<number | undefined>(undefined);
   const [price, setPrice] = React.useState('');
   const [platform, setPlatform] = React.useState('');
-  const [proofUri, setProofUri] = React.useState<string | undefined>(undefined);
+  const proof = useFileUpload();
 
   if (!trip) return null;
   const list = activities.filter((a) => a.tripId === trip.id).sort((a, b) => (a.activityDate > b.activityDate ? 1 : -1));
 
   const close = () => {
     setAdding(false); setEditingId(null);
-    setName(''); setDate(''); setTime(''); setEndTime(''); setLocation(''); setLat(undefined); setLng(undefined); setPrice(''); setPlatform(''); setProofUri(undefined);
+    setName(''); setDate(''); setTime(''); setEndTime(''); setLocation(''); setLat(undefined); setLng(undefined); setPrice(''); setPlatform(''); proof.clear();
   };
 
   const openAdd = () => { close(); setDate(trip.startDate); setAdding(true); };
@@ -71,16 +72,11 @@ export default function Activities() {
     setLng(a.lng);
     setPrice(a.price != null ? String(a.price) : '');
     setPlatform(a.platform || '');
-    setProofUri(a.bookingProofUri);
+    proof.set(a.bookingProofUri);
     setAdding(true);
   };
 
-  const pickProof = async () => {
-    const res = await pickFile();
-    if (res) setProofUri(res.uri);
-  };
-
-  const canSave = name.trim() && date.trim();
+  const canSave = name.trim() && date.trim() && !proof.uploading;
 
   const save = async () => {
     if (!canSave || saveActivity.isPending) return;
@@ -99,7 +95,7 @@ export default function Activities() {
         currency: trip.baseCurrency,
         platform: platform.trim() || undefined,
         categoryId: findCategoryId(categories, trip.id, ACTIVITY_CANDIDATES),
-        proofUri,
+        proofUri: proof.uri,
       });
       close();
     } catch (e: any) {
@@ -118,7 +114,7 @@ export default function Activities() {
     );
   };
 
-  const uploadProof = async (a: Activity) => {
+  const handleAttachTicket = async (a: Activity) => {
     const res = await pickFile();
     if (res) attachTicket.mutate({ activity: a, uri: res.uri });
   };
@@ -169,9 +165,13 @@ export default function Activities() {
               )}
 
               <View style={styles.proofActions}>
-                <Pressable style={styles.proofBtn} onPress={() => uploadProof(a)}>
-                  <Ionicons name={a.bookingProofUri ? 'checkmark-circle' : 'document-attach-outline'} size={16} color={a.bookingProofUri ? colors.success : colors.primary} />
-                  <Text style={[styles.proofText, a.bookingProofUri && { color: colors.success }]}>{a.bookingProofUri ? 'Ticket added' : 'Attach ticket'}</Text>
+                <Pressable style={styles.proofBtn} onPress={() => handleAttachTicket(a)} disabled={attachTicket.isPending}>
+                  {attachTicket.isPending && (attachTicket.variables as any)?.activity?.id === a.id ? (
+                    <><ActivityIndicator size={14} color={colors.primary} /><Text style={styles.proofText}>Uploading…</Text></>
+                  ) : (
+                    <><Ionicons name={a.bookingProofUri ? 'checkmark-circle' : 'document-attach-outline'} size={16} color={a.bookingProofUri ? colors.success : colors.primary} />
+                    <Text style={[styles.proofText, a.bookingProofUri && { color: colors.success }]}>{a.bookingProofUri ? 'Ticket added' : 'Attach ticket'}</Text></>
+                  )}
                 </Pressable>
                 {a.bookingProofUri && (
                   <Pressable style={styles.viewBtn} onPress={() => setViewer({ uri: a.bookingProofUri!, title: `${a.name} — ticket` })}>
@@ -217,16 +217,24 @@ export default function Activities() {
             <Field label="Booked via (optional)" icon="globe-outline" placeholder="e.g. GetYourGuide, direct" value={platform} onChangeText={setPlatform} autoCapitalize="none" />
 
             <Text style={styles.uploadLabel}>Ticket / confirmation</Text>
-            <Pressable style={styles.uploadBox} onPress={pickProof}>
-              {proofUri ? (
-                isPdf(proofUri) ? (
-                  <View style={{ alignItems: 'center' }}>
-                    <Ionicons name="document-text" size={28} color="#EF4444" />
-                    <Text style={styles.uploadText}>PDF attached</Text>
-                  </View>
-                ) : (
-                  <Image source={{ uri: proofUri }} style={styles.uploadPreview} />
-                )
+            <Pressable style={styles.uploadBox} onPress={proof.pick} disabled={proof.uploading}>
+              {proof.uri ? (
+                <>
+                  {isPdf(proof.uri) ? (
+                    <View style={{ alignItems: 'center' }}>
+                      <Ionicons name="document-text" size={28} color="#EF4444" />
+                      <Text style={styles.uploadText}>PDF attached</Text>
+                    </View>
+                  ) : (
+                    <Image source={{ uri: proof.uri }} style={styles.uploadPreview} />
+                  )}
+                  {proof.uploading && (
+                    <View style={styles.uploadOverlay}>
+                      <ActivityIndicator color="#fff" size="small" />
+                      <Text style={styles.uploadingText}>Uploading…</Text>
+                    </View>
+                  )}
+                </>
               ) : (
                 <>
                   <Ionicons name="cloud-upload-outline" size={24} color={colors.primary} />
@@ -235,7 +243,7 @@ export default function Activities() {
               )}
             </Pressable>
 
-            <Button label={saveActivity.isPending ? 'Saving…' : editingId ? 'Save changes' : 'Save activity'} onPress={save} disabled={!canSave || saveActivity.isPending} full style={{ marginTop: spacing.md }} />
+            <Button label={saveActivity.isPending ? 'Saving…' : proof.uploading ? 'Uploading…' : editingId ? 'Save changes' : 'Save activity'} onPress={save} disabled={!canSave || saveActivity.isPending} full style={{ marginTop: spacing.md }} />
             {editingId && (
               <Button label="Delete activity" icon="trash-outline" variant="danger" onPress={askDelete} full style={{ marginTop: spacing.sm, marginBottom: spacing.xl }} />
             )}
@@ -277,4 +285,6 @@ const makeStyles = (colors: Palette) => StyleSheet.create({
   uploadBox: { height: 120, borderRadius: radius.md, borderWidth: 1.5, borderColor: colors.border, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, overflow: 'hidden' },
   uploadPreview: { width: '100%', height: '100%' },
   uploadText: { fontSize: font.size.sm, color: colors.textMuted, marginTop: 6 },
+  uploadOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' } as any,
+  uploadingText: { fontSize: font.size.xs, color: '#fff', marginTop: 4, fontWeight: font.weight.semibold },
 });

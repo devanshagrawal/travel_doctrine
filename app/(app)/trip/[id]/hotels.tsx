@@ -1,10 +1,11 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, Modal, Image } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable, Modal, Image, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { pickFile } from '../../../../src/lib/filePicker';
 import { useTrip } from '../../../../src/hooks/useTrips';
 import { useHotels, useBudgetCategories, useSaveHotel, useDeleteHotel, useAttachHotelProof } from '../../../../src/hooks/useTripData';
+import { useFileUpload } from '../../../../src/hooks/useFileUpload';
 import { Button, Field, EmptyState, Pill } from '../../../../src/components/ui';
 import { font, radius, shadow, spacing, Palette } from '../../../../src/theme';
 import { useTheme } from '../../../../src/theme/useTheme';
@@ -43,7 +44,7 @@ export default function Hotels() {
   const [checkOut, setCheckOut] = React.useState('');
   const [checkInTime, setCheckInTime] = React.useState('');
   const [checkOutTime, setCheckOutTime] = React.useState('');
-  const [proofUri, setProofUri] = React.useState<string | undefined>(undefined);
+  const proof = useFileUpload();
   const [platform, setPlatform] = React.useState('');
   const [location, setLocation] = React.useState('');
   const [lat, setLat] = React.useState<number | undefined>(undefined);
@@ -54,7 +55,7 @@ export default function Hotels() {
 
   const close = () => {
     setAdding(false); setEditingId(null);
-    setName(''); setPrice(''); setCheckIn(''); setCheckOut(''); setCheckInTime(''); setCheckOutTime(''); setProofUri(undefined); setPlatform(''); setLocation(''); setLat(undefined); setLng(undefined);
+    setName(''); setPrice(''); setCheckIn(''); setCheckOut(''); setCheckInTime(''); setCheckOutTime(''); proof.clear(); setPlatform(''); setLocation(''); setLat(undefined); setLng(undefined);
   };
 
   const openAdd = () => { close(); setAdding(true); };
@@ -67,7 +68,7 @@ export default function Hotels() {
     setCheckOut(h.checkOut);
     setCheckInTime(h.checkInTime || '');
     setCheckOutTime(h.checkOutTime || '');
-    setProofUri(h.proofUri);
+    proof.set(h.proofUri);
     setPlatform(h.platform || '');
     setLocation(h.location || '');
     setLat(h.lat);
@@ -75,12 +76,7 @@ export default function Hotels() {
     setAdding(true);
   };
 
-  const pickProof = async () => {
-    const res = await pickFile();
-    if (res) setProofUri(res.uri);
-  };
-
-  const canSave = name.trim() && checkIn.trim() && checkOut.trim();
+  const canSave = name.trim() && checkIn.trim() && checkOut.trim() && !proof.uploading;
 
   const save = async () => {
     if (!canSave || saveHotel.isPending) return;
@@ -100,7 +96,7 @@ export default function Hotels() {
         lat,
         lng,
         categoryId: findCategoryId(categories, trip.id, ['hotel', 'stay', 'villa', 'accom', 'lodg']),
-        proofUri,
+        proofUri: proof.uri,
       });
       close();
     } catch (e: any) {
@@ -119,7 +115,7 @@ export default function Hotels() {
     );
   };
 
-  const uploadProof = async (h: Hotel) => {
+  const handleAttachProof = async (h: Hotel) => {
     const res = await pickFile();
     if (res) attachProof.mutate({ hotel: h, uri: res.uri });
   };
@@ -180,9 +176,13 @@ export default function Hotels() {
                 )}
 
                 <View style={styles.proofActions}>
-                  <Pressable style={styles.proofBtn} onPress={() => uploadProof(h)}>
-                    <Ionicons name={h.proofUri ? 'checkmark-circle' : 'document-attach-outline'} size={16} color={h.proofUri ? colors.success : colors.primary} />
-                    <Text style={[styles.proofText, h.proofUri && { color: colors.success }]}>{h.proofUri ? 'Booking proof added' : 'Attach booking proof'}</Text>
+                  <Pressable style={styles.proofBtn} onPress={() => handleAttachProof(h)} disabled={attachProof.isPending}>
+                    {attachProof.isPending && (attachProof.variables as any)?.hotel?.id === h.id ? (
+                      <><ActivityIndicator size={14} color={colors.primary} /><Text style={styles.proofText}>Uploading…</Text></>
+                    ) : (
+                      <><Ionicons name={h.proofUri ? 'checkmark-circle' : 'document-attach-outline'} size={16} color={h.proofUri ? colors.success : colors.primary} />
+                      <Text style={[styles.proofText, h.proofUri && { color: colors.success }]}>{h.proofUri ? 'Booking proof added' : 'Attach booking proof'}</Text></>
+                    )}
                   </Pressable>
                   {h.proofUri && (
                     <Pressable style={styles.viewBtn} onPress={() => setViewer({ uri: h.proofUri!, title: `${h.name} — booking proof` })}>
@@ -232,16 +232,24 @@ export default function Hotels() {
             <Field label="Booked via (optional)" icon="globe-outline" placeholder="e.g. Booking.com, direct" value={platform} onChangeText={setPlatform} autoCapitalize="none" />
 
             <Text style={styles.uploadLabel}>Booking proof</Text>
-            <Pressable style={styles.uploadBox} onPress={pickProof}>
-              {proofUri ? (
-                isPdf(proofUri) ? (
-                  <View style={{ alignItems: 'center' }}>
-                    <Ionicons name="document-text" size={28} color="#EF4444" />
-                    <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 4 }}>PDF attached</Text>
-                  </View>
-                ) : (
-                  <Image source={{ uri: proofUri }} style={styles.uploadPreview} />
-                )
+            <Pressable style={styles.uploadBox} onPress={proof.pick} disabled={proof.uploading}>
+              {proof.uri ? (
+                <>
+                  {isPdf(proof.uri) ? (
+                    <View style={{ alignItems: 'center' }}>
+                      <Ionicons name="document-text" size={28} color="#EF4444" />
+                      <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 4 }}>PDF attached</Text>
+                    </View>
+                  ) : (
+                    <Image source={{ uri: proof.uri }} style={styles.uploadPreview} />
+                  )}
+                  {proof.uploading && (
+                    <View style={styles.uploadOverlay}>
+                      <ActivityIndicator color="#fff" size="small" />
+                      <Text style={styles.uploadingText}>Uploading…</Text>
+                    </View>
+                  )}
+                </>
               ) : (
                 <>
                   <Ionicons name="cloud-upload-outline" size={24} color={colors.primary} />
@@ -250,7 +258,7 @@ export default function Hotels() {
               )}
             </Pressable>
 
-            <Button label={saveHotel.isPending ? 'Saving…' : editingId ? 'Save changes' : 'Save hotel'} onPress={save} disabled={!canSave || saveHotel.isPending} full style={{ marginTop: spacing.md }} />
+            <Button label={saveHotel.isPending ? 'Saving…' : proof.uploading ? 'Uploading…' : editingId ? 'Save changes' : 'Save hotel'} onPress={save} disabled={!canSave || saveHotel.isPending} full style={{ marginTop: spacing.md }} />
             {editingId && (
               <Button label="Delete hotel" icon="trash-outline" variant="danger" onPress={askDelete} full style={{ marginTop: spacing.sm, marginBottom: spacing.xl }} />
             )}
@@ -296,4 +304,6 @@ const makeStyles = (colors: Palette) => StyleSheet.create({
   uploadBox: { height: 120, borderRadius: radius.md, borderWidth: 1.5, borderColor: colors.border, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt, overflow: 'hidden' },
   uploadPreview: { width: '100%', height: '100%' },
   uploadText: { fontSize: font.size.sm, color: colors.textMuted, marginTop: 6 },
+  uploadOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' } as any,
+  uploadingText: { fontSize: font.size.xs, color: '#fff', marginTop: 4, fontWeight: font.weight.semibold },
 });

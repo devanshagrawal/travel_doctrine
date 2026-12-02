@@ -1,8 +1,9 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, Modal, Image } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable, Modal, Image, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { pickFile } from '../../../../src/lib/filePicker';
+import { useFileUpload } from '../../../../src/hooks/useFileUpload';
 import dayjs from 'dayjs';
 import { confirmAction, notify } from '../../../../src/lib/confirm';
 import { useTrip } from '../../../../src/hooks/useTrips';
@@ -72,7 +73,7 @@ export default function Expenses() {
   const [loadingCash, setLoadingCash] = React.useState(false);
   const [cashCur, setCashCur] = React.useState(trip?.baseCurrency || 'USD');
   const [cashAmt, setCashAmt] = React.useState('');
-  const [receiptUri, setReceiptUri] = React.useState<string | undefined>(undefined);
+  const receipt = useFileUpload();
   const [viewer, setViewer] = React.useState<{ uri: string; title: string } | null>(null);
   const [reviewing, setReviewing] = React.useState<string | null>(null);
   const [rDesc, setRDesc] = React.useState('');
@@ -108,21 +109,21 @@ export default function Expenses() {
     setSplitOn(e.splitType === 'equal' && !!e.splitWith?.length);
     setParticipants(e.splitWith ?? crew.map((c) => c.id));
     setPaySource(e.paidFrom ?? 'regular');
-    setReceiptUri(e.receiptUri);
+    receipt.set(e.receiptUri);
     setAdding(true);
   };
   const toggleParticipant = (cid: string) =>
     setParticipants((p) => (p.includes(cid) ? p.filter((x) => x !== cid) : [...p, cid]));
 
-  const reset = () => { setDesc(''); setAmount(''); setCurrency(trip.baseCurrency); setCategoryId(null); setSplitOn(false); setPaySource('regular'); setReceiptUri(undefined); setEditingId(null); setAdding(false); };
-  const pickReceipt = async (setter: (u: string) => void) => {
+  const reset = () => { setDesc(''); setAmount(''); setCurrency(trip.baseCurrency); setCategoryId(null); setSplitOn(false); setPaySource('regular'); receipt.clear(); setEditingId(null); setAdding(false); };
+  const pickForCallback = async (cb: (uri: string) => void) => {
     const res = await pickFile();
-    if (res) setter(res.uri);
+    if (res) cb(res.uri);
   };
-  const attachToRow = (expenseId: string) => pickReceipt((uri) => attachReceipt.mutate({ id: expenseId, uri }));
+  const attachToRow = (expenseId: string) => pickForCallback((uri) => attachReceipt.mutate({ id: expenseId, uri }));
   const isSaving = addExpense.isPending || updateExpense.isPending;
   const save = async () => {
-    if (!desc.trim() || !Number(amount) || isSaving) return;
+    if (!desc.trim() || !Number(amount) || isSaving || receipt.uploading) return;
     const amt = Number(amount);
     try {
       if (editingId) {
@@ -138,14 +139,14 @@ export default function Expenses() {
           splitType: shared ? 'equal' : 'none',
           splitWith: shared ? participants : undefined,
           paidFrom: paySource,
-          receiptUri,
+          receiptUri: receipt.uri,
         });
         reset();
         return;
       }
       // Cash spend (Model A): draws the wallet, currency = wallet currency, not re-counted.
       if (paySource === 'cash' && wallet) {
-        await addExpense.mutateAsync({ tripId: trip.id, categoryId, amount: amt, currency: wallet.currency, description: desc.trim(), spentAt: dayjs().format('YYYY-MM-DD'), paidBy: nameFor(me?.id), paidFrom: 'cash', receiptUri });
+        await addExpense.mutateAsync({ tripId: trip.id, categoryId, amount: amt, currency: wallet.currency, description: desc.trim(), spentAt: dayjs().format('YYYY-MM-DD'), paidBy: nameFor(me?.id), paidFrom: 'cash', receiptUri: receipt.uri });
         await adjustCash.mutateAsync({ walletId: wallet.id, delta: -amt });
         reset();
         return;
@@ -163,7 +164,7 @@ export default function Expenses() {
         splitType: shared ? 'equal' : 'none',
         splitWith: shared ? participants : undefined,
         paidFrom: 'regular',
-        receiptUri,
+        receiptUri: receipt.uri,
       });
       reset();
     } catch (e: any) {
@@ -204,7 +205,7 @@ export default function Expenses() {
   const catFor = (cid: string | null) => tripCats.find((c) => c.id === cid);
 
   // --- scanned-receipt review ---
-  const scanReceipt = () => pickReceipt((uri) => createPendingScan.mutate({ imageUri: uri, baseCurrency: trip.baseCurrency }));
+  const scanReceipt = () => pickForCallback((uri) => createPendingScan.mutate({ imageUri: uri, baseCurrency: trip.baseCurrency }));
   const openReview = (e: { id: string; description: string; amount: number; categoryId: string | null }) => {
     setReviewing(e.id);
     setRDesc(e.description === 'Scanning receipt…' ? '' : e.description);
@@ -497,16 +498,24 @@ export default function Expenses() {
             )}
 
             <Text style={styles.label}>Receipt (optional)</Text>
-            <Pressable style={styles.receiptBox} onPress={() => pickReceipt(setReceiptUri)}>
-              {receiptUri ? (
-                isPdf(receiptUri) ? (
-                  <View style={{ alignItems: 'center' }}>
-                    <Ionicons name="document-text" size={28} color="#EF4444" />
-                    <Text style={styles.receiptBoxText}>PDF attached</Text>
-                  </View>
-                ) : (
-                  <Image source={{ uri: receiptUri }} style={styles.receiptPreview} />
-                )
+            <Pressable style={styles.receiptBox} onPress={receipt.pick} disabled={receipt.uploading}>
+              {receipt.uri ? (
+                <>
+                  {isPdf(receipt.uri) ? (
+                    <View style={{ alignItems: 'center' }}>
+                      <Ionicons name="document-text" size={28} color="#EF4444" />
+                      <Text style={styles.receiptBoxText}>PDF attached</Text>
+                    </View>
+                  ) : (
+                    <Image source={{ uri: receipt.uri }} style={styles.receiptPreview} />
+                  )}
+                  {receipt.uploading && (
+                    <View style={styles.uploadOverlay}>
+                      <ActivityIndicator color="#fff" size="small" />
+                      <Text style={styles.uploadingText}>Uploading…</Text>
+                    </View>
+                  )}
+                </>
               ) : (
                 <>
                   <Ionicons name="camera-outline" size={22} color={colors.primary} />
@@ -514,13 +523,13 @@ export default function Expenses() {
                 </>
               )}
             </Pressable>
-            {!!receiptUri && (
-              <Pressable onPress={() => setReceiptUri(undefined)} style={{ alignSelf: 'flex-start', marginTop: 6 }}>
+            {!!receipt.uri && !receipt.uploading && (
+              <Pressable onPress={receipt.clear} style={{ alignSelf: 'flex-start', marginTop: 6 }}>
                 <Text style={styles.removeReceipt}>Remove receipt</Text>
               </Pressable>
             )}
 
-            <Button label={isSaving ? 'Saving…' : editingId ? 'Save changes' : 'Save expense'} onPress={save} disabled={!desc.trim() || !Number(amount) || isSaving || (!editingId && paySource === 'cash' && !!wallet && Number(amount) > wallet.balance)} full style={{ marginTop: spacing.md, marginBottom: spacing.xl }} />
+            <Button label={isSaving ? 'Saving…' : receipt.uploading ? 'Uploading…' : editingId ? 'Save changes' : 'Save expense'} onPress={save} disabled={!desc.trim() || !Number(amount) || isSaving || receipt.uploading || (!editingId && paySource === 'cash' && !!wallet && Number(amount) > wallet.balance)} full style={{ marginTop: spacing.md, marginBottom: spacing.xl }} />
           </ScrollView>
         </View>
       </Modal>
@@ -659,4 +668,6 @@ const makeStyles = (colors: Palette) => StyleSheet.create({
   receiptPreview: { width: '100%', height: '100%' },
   receiptBoxText: { fontSize: font.size.sm, color: colors.textMuted, marginTop: 6 },
   removeReceipt: { color: colors.danger, fontSize: font.size.sm, fontWeight: font.weight.semibold },
+  uploadOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.45)', borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' } as any,
+  uploadingText: { fontSize: font.size.xs, color: '#fff', marginTop: 4, fontWeight: font.weight.semibold },
 });
